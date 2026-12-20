@@ -3,6 +3,7 @@ import { Link, Route, Routes } from "react-router-dom";
 import Layout from "./components/layout/Layout";
 import Home from "./pages/Home";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
+import ErrorBoundary from "./components/common/ErrorBoundary";
 
 // Code splitting: only the landing page is in the initial bundle.
 const Explore = lazy(() => import("./pages/Explore"));
@@ -39,6 +40,7 @@ function PageLoading() {
 
 export default function App() {
   return (
+    <ErrorBoundary>
     <Suspense fallback={<PageLoading />}>
       <Routes>
         <Route element={<Layout />}>
@@ -58,5 +60,6 @@ export default function App() {
         </Route>
       </Routes>
     </Suspense>
+    </ErrorBoundary>
   );
 }

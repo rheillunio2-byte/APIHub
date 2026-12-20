@@ -129,3 +129,74 @@ test("rate limits per client and sets Retry-After", async () => {
   assert.ok(Number(r.headers.get("retry-after")) >= 1);
   assert.equal((await call({ url: "https://rl.example/" }, { ip: "203.0.113.78" })).status, 200, "other clients unaffected");
 });
+
+test("credential headers are stripped when a redirect crosses origins, kept on same-origin hops", async () => {
+  dns["c1.example"] = { A: ["93.184.216.34"] }; dns["c2.example"] = { A: ["93.184.216.35"] };
+  upstreamCalls.length = 0;
+  upstream = (url) => {
+    if (url === "https://c1.example/start") return new Response(null, { status: 302, headers: { location: "/same" } });
+    if (url === "https://c1.example/same") return new Response(null, { status: 302, headers: { location: "https://c2.example/other" } });
+    return new Response("ok");
+  };
+  const r = await call({ url: "https://c1.example/start", headers: { Authorization: "Bearer SECRET", "X-API-Key": "K", Accept: "application/json" } });
+  assert.equal(r.status, 200);
+  const sentHeaders = upstreamCalls.map((c) => c.init.headers as Record<string, string>);
+  assert.equal(sentHeaders[0].Authorization, "Bearer SECRET");
+  assert.equal(sentHeaders[1].Authorization, "Bearer SECRET", "same-origin redirect keeps credentials");
+  assert.ok(!("Authorization" in sentHeaders[2]) && !("X-API-Key" in sentHeaders[2]), "cross-origin hop must not receive credentials");
+  assert.equal(sentHeaders[2].Accept, "application/json", "non-credential headers survive");
+});
+
+test("binary responses are measured but never returned as text", async () => {
+  dns["bin.example"] = { A: ["93.184.216.34"] };
+  upstream = () => new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]), { status: 200, headers: { "content-type": "image/png" } });
+  const j = await (await call({ url: "https://bin.example/logo.png" })).json();
+  assert.equal(j.binary, true); assert.equal(j.body, ""); assert.equal(j.bytes, 7); assert.equal(j.contentType, "image/png");
+  upstream = () => new Response('{"a":1}', { status: 200, headers: { "content-type": "application/problem+json; charset=utf-8" } });
+  const t = await (await call({ url: "https://bin.example/x" })).json();
+  assert.equal(t.binary, false); assert.equal(t.body, '{"a":1}'); assert.equal(t.bytes, 7);
+});
+
+test("forging the left-most X-Forwarded-For value does not bypass the rate limit", async () => {
+  dns["spoof.example"] = { A: ["93.184.216.34"] };
+  upstream = () => new Response("{}");
+  const codes: number[] = [];
+  for (let i = 0; i < 7; i++) {
+    const res = await handler(new Request("https://fn.example/secure-proxy", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://app.example", "x-forwarded-for": `1.2.3.${i}, 198.51.100.9` },
+      body: JSON.stringify({ url: "https://spoof.example/" }),
+    }));
+    codes.push(res.status);
+  }
+  assert.deepEqual(codes, [200, 200, 200, 200, 200, 429, 429]);
+});
+
+test("the trusted platform header takes precedence over X-Forwarded-For", async () => {
+  dns["tr.example"] = { A: ["93.184.216.34"] };
+  upstream = () => new Response("{}");
+  const codes: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    const res = await handler(new Request("https://fn.example/secure-proxy", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://app.example", "cf-connecting-ip": "203.0.113.200", "x-forwarded-for": `9.9.9.${i}` },
+      body: JSON.stringify({ url: "https://tr.example/" }),
+    }));
+    codes.push(res.status);
+  }
+  assert.deepEqual(codes, [200, 200, 200, 200, 200, 429]);
+});
+
+test("rejects URL parsing tricks before any outbound request", async () => {
+  upstreamCalls.length = 0;
+  for (const url of [
+    "http://0x7f.0.0.1/", "http://2130706433/", "http://017700000001/", "http://127.1/", "http://0/", "http://[::ffff:7f00:1]/",
+    "http://[0:0:0:0:0:ffff:a00:1]/", "https://127.0.0.1.:443/", "http://user@169.254.169.254/", "ftp://a.example/", "gopher://a.example/",
+    "javascript:alert(1)", "data:text/plain,hi", "http://a.example:8080/", "http://[fe80::1%25eth0]/", "http://[fd00::1]/", "http://[2001:db8::1]/",
+    "http://[64:ff9b::a00:1]/", "http://metadata.google.internal/", "http://service.internal/", "http://printer.local/", "http://intranet/",
+  ]) {
+    const r = await call({ url });
+    assert.equal(r.status, 400, `${url} should be rejected (got ${r.status})`);
+  }
+  assert.equal(upstreamCalls.length, 0);
+});
