@@ -15,6 +15,7 @@
 import {
   validateTargetUrl, isBlockedIp, isIpLiteralHost, sanitizeRequestHeaders, filterResponseHeaders,
   isAllowedMethod, methodAllowsBody, byteLength, RateLimiter, MAX_BODY_BYTES,
+  pickClientKey, stripCredentialHeaders, isTextContentType,
 } from "../_shared/ssrf.ts";
 
 declare const Deno: {
@@ -32,7 +33,12 @@ const intEnv = (name: string, fallback: number) => {
   const n = Number.parseInt(Deno.env.get(name) ?? "", 10);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
-const limiter = new RateLimiter(intEnv("PROXY_RATE_LIMIT", 20), intEnv("PROXY_RATE_WINDOW_SECONDS", 60) * 1000);
+const windowMs = intEnv("PROXY_RATE_WINDOW_SECONDS", 60) * 1000;
+const limiter = new RateLimiter(intEnv("PROXY_RATE_LIMIT", 20), windowMs);
+// A coarse ceiling across ALL callers of this isolate, so a caller who forges identity headers still cannot
+// drive unlimited traffic through the proxy.
+const globalLimiter = new RateLimiter(intEnv("PROXY_GLOBAL_RATE_LIMIT", 600), windowMs, 1);
+const GLOBAL_KEY = "*";
 
 const allowedOrigins = () => (Deno.env.get("ALLOWED_ORIGINS") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
@@ -54,10 +60,10 @@ function corsHeaders(origin: string | null): Record<string, string> {
 }
 
 const json = (status: number, body: unknown, origin: string | null, extra: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...corsHeaders(origin), ...extra } });
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...corsHeaders(origin), ...extra } });
 
-const clientKey = (req: Request) =>
-  (req.headers.get("x-forwarded-for")?.split(",")[0] ?? req.headers.get("cf-connecting-ip") ?? "unknown").trim();
+// See pickClientKey: the left-most X-Forwarded-For value is attacker-controlled and is deliberately NOT used.
+const clientKey = (req: Request) => pickClientKey((n) => req.headers.get(n), Deno.env.get("PROXY_TRUSTED_IP_HEADER") ?? "cf-connecting-ip");
 
 async function resolveAll(host: string): Promise<string[]> {
   const settle = async (type: "A" | "AAAA") => { try { return await Deno.resolveDns(host, type); } catch { return [] as string[]; } };
@@ -76,8 +82,8 @@ async function assertPublicTarget(raw: string): Promise<URL> {
   return check.url;
 }
 
-async function readCapped(res: Response): Promise<{ text: string; truncated: boolean }> {
-  if (!res.body) return { text: "", truncated: false };
+async function readCapped(res: Response, decode = true): Promise<{ text: string; truncated: boolean; bytes: number }> {
+  if (!res.body) return { text: "", truncated: false, bytes: 0 };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0; let truncated = false;
@@ -93,7 +99,8 @@ async function readCapped(res: Response): Promise<{ text: string; truncated: boo
   }
   const all = new Uint8Array(size); let off = 0;
   for (const c of chunks) { all.set(c, off); off += c.byteLength; }
-  return { text: new TextDecoder().decode(all), truncated };
+  // Binary payloads are measured but never decoded or returned: the Playground only displays text.
+  return { text: decode ? new TextDecoder().decode(all) : "", truncated, bytes: size };
 }
 
 async function handle(req: Request): Promise<Response> {
@@ -107,8 +114,10 @@ async function handle(req: Request): Promise<Response> {
   if (!originOk) return json(403, { error: "Origin not allowed.", code: "origin" }, null);
 
   const rate = limiter.check(clientKey(req));
-  if (!rate.allowed) {
-    return json(429, { error: "Rate limit reached.", code: "rate", retryAfterSeconds: rate.retryAfterSec }, origin, { "retry-after": String(rate.retryAfterSec) });
+  const globalRate = globalLimiter.check(GLOBAL_KEY);
+  if (!rate.allowed || !globalRate.allowed) {
+    const retry = Math.max(rate.retryAfterSec, globalRate.retryAfterSec);
+    return json(429, { error: "Rate limit reached.", code: "rate", retryAfterSeconds: retry }, origin, { "retry-after": String(retry) });
   }
 
   let payload: Record<string, unknown>;
@@ -140,10 +149,11 @@ async function handle(req: Request): Promise<Response> {
       let url = await assertPublicTarget(payload.url);
       let currentMethod: string = method;
       let currentBody = body;
+      let currentHeaders = headers.headers;
       let res: Response | undefined;
 
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        const sendHeaders: Record<string, string> = { ...headers.headers, "User-Agent": USER_AGENT };
+        const sendHeaders: Record<string, string> = { ...currentHeaders, "User-Agent": USER_AGENT };
         if (currentBody && !Object.keys(sendHeaders).some((k) => k.toLowerCase() === "content-type")) sendHeaders["Content-Type"] = "application/json";
         res = await fetch(url, { method: currentMethod, headers: sendHeaders, body: currentBody, redirect: "manual", signal: controller.signal });
 
@@ -154,16 +164,21 @@ async function handle(req: Request): Promise<Response> {
         await res.body?.cancel().catch(() => {});
         let next: string;
         try { next = new URL(location, url).toString(); } catch { throw new ProxyError(502, "redirects", "Invalid redirect location."); }
-        url = await assertPublicTarget(next); // every hop is re-validated, public → private is refused
+        const nextUrl = await assertPublicTarget(next); // every hop is re-validated, public → private is refused
+        // Never leak credentials to a different origin (e.g. an API redirecting to a third-party host).
+        if (nextUrl.origin !== url.origin) currentHeaders = stripCredentialHeaders(currentHeaders);
+        url = nextUrl;
         if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod !== "GET" && currentMethod !== "HEAD")) {
           currentMethod = "GET"; currentBody = undefined;
         }
       }
 
-      const { text, truncated } = await readCapped(res!);
+      const contentType = res!.headers.get("content-type");
+      const textual = isTextContentType(contentType);
+      const { text, truncated, bytes } = await readCapped(res!, textual);
       return json(200, {
         status: res!.status, statusText: res!.statusText, headers: filterResponseHeaders(res!.headers.entries()),
-        body: text, truncated, finalUrl: url.toString(), elapsedMs: Math.round(performance.now() - started),
+        body: text, truncated, bytes, binary: !textual, contentType, finalUrl: url.toString(), elapsedMs: Math.round(performance.now() - started),
         droppedRequestHeaders: headers.dropped,
       }, origin);
     } finally { clearTimeout(timer); }

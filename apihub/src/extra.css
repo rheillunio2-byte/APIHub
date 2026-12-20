@@ -51,3 +51,57 @@ kbd{font:500 11px "DM Mono",monospace;background:#1b2133;border:1px solid var(--
 @media (max-width:900px){.resources-layout{grid-template-columns:1fr}.resources-toc{position:static}.param-row{grid-template-columns:1fr 1fr auto}.site-footer{padding:24px 16px}}
 .collection-tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}.collection-tools .search-field{flex:1;min-width:200px}.check{display:flex;flex-direction:row;align-items:center;gap:6px;font-size:13px}
 .pad{padding:16px}
+
+/* ---- additions: playground, status, compare, collections, admin ------------------------------------------------ */
+.status-result{font-size:12.5px}
+.status-result .block,.table-row small.block{display:block;margin-top:3px;color:var(--muted)}
+.status-degraded{background:rgba(240,180,41,.16);color:var(--warn)}
+.mode-help{margin:-4px 0 10px;line-height:1.5}
+.auth-box{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:12px 0;display:grid;gap:8px}
+.auth-box legend{font-size:11px;letter-spacing:.08em;color:var(--muted);padding:0 6px}
+.field-error-list{margin:8px 0;padding-left:18px;color:var(--bad);font-size:12.5px}
+.header-list{display:grid;gap:6px;margin:0 0 10px;font-size:12.5px}
+.header-list div{display:grid;grid-template-columns:minmax(120px,200px) 1fr;gap:10px;padding:6px 8px;border-bottom:1px solid var(--line)}
+.header-list dt{color:var(--muted);font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.header-list dd{margin:0;font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-word}
+.plain-list{margin:8px 0 0;padding-left:18px;display:grid;gap:6px;font-size:13px}
+.history-item{display:flex;gap:6px;align-items:center}
+.history-list .history-main{flex:1;min-width:0;width:auto}
+.history-item .icon-button{flex:none;width:auto}
+.history-item .icon-button:disabled{opacity:.4;cursor:not-allowed}
+.persist-note{margin-top:12px}
+.backup-panel{display:flex;gap:16px;justify-content:space-between;align-items:center;flex-wrap:wrap;border:1px dashed var(--line);border-radius:12px;padding:14px 16px;margin-top:24px}
+.backup-panel p{margin:4px 0 0;max-width:60ch}
+.backup-actions{display:flex;gap:8px;flex-wrap:wrap}
+.edit-form{display:grid;gap:8px;flex:1}
+.empty-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px}
+.compare-picker{display:flex;gap:16px;align-items:end;flex-wrap:wrap}
+.compare-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.compare-table thead select{width:100%;font-size:12px;padding:4px 6px}
+.compare-table .missing{color:var(--muted);font-style:italic}
+.compare-table tr.differs>*{background:rgba(115,88,245,.07)}
+.diff-flag{font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);margin-left:4px}
+.compare-table tbody th,.compare-table thead th:first-child{position:sticky;left:0;background:var(--panel);z-index:1}
+.compare-table td{min-width:180px}
+.table-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.issue-list{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:6px;max-height:480px;overflow:auto}
+.issue{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px}
+.issue p{margin:2px 0 0;color:var(--muted)}
+.submission-row{display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.submission-row small{display:block;color:var(--muted);word-break:break-all}
+.submission-row .response-actions{grid-column:1/-1}
+.quality{margin-top:20px}
+.stack-form label{display:grid;gap:6px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:720px){
+  .compare-table tbody th{width:auto;white-space:normal;min-width:110px}
+  .header-list div{grid-template-columns:1fr}
+  .backup-panel{align-items:stretch}
+  .history-item{flex-wrap:wrap}
+}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+html[data-theme="light"] .compare-table tbody th,html[data-theme="light"] .compare-table thead th:first-child{background:#fff}
+html[data-theme="light"] .compare-table tr.differs>*{background:rgba(91,67,224,.07)}
+.api-grid > div > label.check{margin-top:8px;padding:6px 10px;border:1px solid var(--line,#202536);border-radius:10px;cursor:pointer;color:var(--muted,#929bb0);justify-content:flex-start;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.api-grid > div > label.check:hover{border-color:var(--accent,#7358f5);color:inherit}
+.api-grid > div > label.check input{accent-color:var(--accent,#7358f5);flex:none}

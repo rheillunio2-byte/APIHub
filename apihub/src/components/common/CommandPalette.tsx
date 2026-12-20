@@ -25,7 +25,19 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
     return [...found, ...pages].slice(0, 10);
   }, [q]);
 
-  useEffect(() => { if (open) { setQ(""); setIndex(0); window.setTimeout(() => input.current?.focus(), 0); } }, [open]);
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    opener.current = document.activeElement as HTMLElement | null; // give focus back when the dialog closes
+    setQ(""); setIndex(0); window.setTimeout(() => input.current?.focus(), 0);
+    return () => { opener.current?.focus?.(); };
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onEsc);
+    return () => document.removeEventListener("keydown", onEsc);
+  }, [open, onClose]);
   useEffect(() => setIndex(0), [q]);
   if (!open) return null;
 

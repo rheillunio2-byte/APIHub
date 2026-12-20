@@ -7,6 +7,8 @@ import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useToast } from "../components/common/Toast";
 import CodeSample from "../components/common/CodeSample";
 import { generateSnippet } from "../lib/codegen.ts";
+import { catalogVerification, freshness, parseCheckRecords, timeAgo } from "../lib/verification.ts";
+import { getChecksRaw } from "../lib/storage";
 
 export default function ApiDetails() {
   const { id = "" } = useParams();
@@ -34,6 +36,8 @@ export default function ApiDetails() {
     setFavorites(next); saveFavorites(next); toast(saved ? "Removed from favorites" : "Saved to favorites", "info");
   };
   const verified = api.verification === "Verified";
+  const cv = catalogVerification(api.lastVerified);
+  const check = parseCheckRecords(getChecksRaw())[api.id];
   const snippet = api.exampleEndpoint ? generateSnippet({ method: "GET", url: api.exampleEndpoint }, "cURL") : "";
 
   return (
@@ -45,7 +49,7 @@ export default function ApiDetails() {
           <div className="detail-title">
             <div className="eyebrow">{api.category.toUpperCase()} · {api.provider}</div>
             <h1>{api.name}</h1><p>{api.description}</p>
-            <div className="detail-tags"><span className="pill">{api.pricing}</span><span className="pill">{api.auth}</span><span className="pill">{api.https ? "HTTPS supported" : "HTTPS not confirmed"}</span><span className="pill">CORS: {api.cors}</span><span className={verified ? "pill status-reachable" : "pill pill-warn"}>{verified ? "Verified" : "Not verified"}</span></div>
+            <div className="detail-tags"><span className="pill">{api.pricing}</span><span className="pill">{api.auth}</span><span className="pill">{api.https ? "HTTPS supported" : "HTTPS not confirmed"}</span><span className="pill">CORS: {api.cors}</span><span className={verified && cv.state === "fresh" ? "pill status-reachable" : "pill pill-warn"}>{verified ? (cv.state === "stale" ? "Verification stale" : "Verified") : "Not verified"}</span></div>
           </div>
           <div className="detail-actions">
             <button className={saved ? "btn-secondary saved-action" : "btn-secondary"} onClick={toggle} aria-pressed={saved}><Heart size={16} fill={saved ? "currentColor" : "none"} aria-hidden="true" />{saved ? "Saved" : "Favorite"}</button>
@@ -62,7 +66,8 @@ export default function ApiDetails() {
               <div className="code-line"><span>Base URL</span><code>{api.baseUrl}</code></div>
               <div className="code-line"><span>Methods</span><code>{api.methods.join(", ")}</code></div>
               <div className="code-line"><span>Response format</span><code>{api.responseFormat}</code></div>
-              <div className="code-line"><span>Last verified</span><code>{api.lastVerified}</code></div>
+              <div className="code-line"><span>Last verified</span><code>{cv.state === "never" ? "Never verified by APIHub" : api.lastVerified}</code></div>
+              {check && <div className="code-line"><span>Your last check</span><code>{check.status}{check.statusCode ? ` (HTTP ${check.statusCode})` : ""}, {timeAgo(check.at)}{freshness(check.at) === "stale" ? " — stale" : ""}</code></div>}
             </section>
             <section className="content-panel"><div className="eyebrow">EXAMPLE REQUEST</div><h2>Try an endpoint</h2>
               {api.exampleEndpoint ? <><code className="endpoint-code">{api.exampleEndpoint}</code><CodeSample code={snippet} label="cURL example" />
@@ -75,7 +80,7 @@ export default function ApiDetails() {
               <a className="resource-link" href={api.website} target="_blank" rel="noreferrer noopener"><ExternalLink size={16} aria-hidden="true" /> Official website <ArrowUpRight size={14} aria-hidden="true" /></a>
               <a className="resource-link" href={api.docs} target="_blank" rel="noreferrer noopener"><BookOpen size={16} aria-hidden="true" /> Documentation <ArrowUpRight size={14} aria-hidden="true" /></a></div>
             <div className="notice-panel"><strong>{verified ? "Verified record" : "Verification notice"}</strong>
-              <p>{verified ? `Last verified ${api.lastVerified}.` : "This catalog record has not been recently verified. Pricing, limits, CORS and terms can change. Confirm details with the provider before production use."}</p></div>
+              <p>{verified ? cv.label + "." : "This catalog record has not been recently verified. Pricing, limits, CORS and terms can change. Confirm details with the provider before production use."}</p></div>
             <Link to={`/generator?api=${api.id}`} className="btn-secondary full-btn"><Code2 size={16} aria-hidden="true" /> Generate integration code</Link>
             <Link to={`/compare?ids=${api.id}`} className="btn-secondary full-btn"><GitCompare size={16} aria-hidden="true" /> Compare with others</Link>
           </aside>

@@ -114,6 +114,11 @@ export function isBlockedIPv6(ip: string): boolean {
   if ((g[0] & 0xffc0) === 0xfe80) return true;                     // fe80::/10 link-local
   if ((g[0] & 0xffc0) === 0xfec0) return true;                     // fec0::/10 site-local (deprecated)
   if ((g[0] & 0xff00) === 0xff00) return true;                     // multicast
+  if (g[0] === 0x2001 && g[1] < 0x0200) return true;               // 2001::/23 IETF protocol assignments (Teredo, benchmarking, ORCHID...)
+  if (g[0] === 0x3fff && (g[1] & 0xf000) === 0) return true;       // 3fff::/20 documentation (RFC 9637)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard-only
+  // Fail closed: only global unicast (2000::/3) may be reached. Everything else is reserved or unallocated.
+  if ((g[0] & 0xe000) !== 0x2000) return true;
   return false;
 }
 
@@ -234,6 +239,47 @@ export function byteLength(s: string): number {
     else n += 3;
   }
   return n;
+}
+
+
+// ---------------------------------------------------------------- credentials & client identity
+
+/** Header names that carry credentials. Never forwarded to a different origin after a redirect. */
+const CREDENTIAL_HEADER = /(^|[-_])(authorization|auth|token|secret|api[-_]?key|apikey|key|credential|session|password|cookie)([-_]|$)/i;
+
+export function isCredentialHeader(name: string): boolean {
+  return CREDENTIAL_HEADER.test(name.trim());
+}
+
+/** Return a copy of `headers` without anything that looks like a credential. */
+export function stripCredentialHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).filter(([k]) => !isCredentialHeader(k)));
+}
+
+const IP_LIKE = /^[0-9a-f:.]{2,45}$/i;
+
+/**
+ * Pick the identity used for rate limiting.
+ * The LEFT-most X-Forwarded-For entry is client-controlled (anyone can send their own header), so it is never
+ * used. We prefer a header set by the platform edge (`trustedHeader`, default cf-connecting-ip) and otherwise
+ * the RIGHT-most X-Forwarded-For entry, which was appended by the closest trusted proxy.
+ */
+export function pickClientKey(get: (name: string) => string | null, trustedHeader = "cf-connecting-ip"): string {
+  const trusted = get(trustedHeader)?.split(",")[0]?.trim();
+  if (trusted && IP_LIKE.test(trusted)) return trusted.toLowerCase();
+  const xff = get("x-forwarded-for")?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
+  const last = xff[xff.length - 1];
+  if (last && IP_LIKE.test(last)) return last.toLowerCase();
+  return "unknown";
+}
+
+/** True for content types the proxy returns as text; everything else is reported as binary without a body. */
+export function isTextContentType(contentType: string | null | undefined): boolean {
+  if (!contentType) return true; // unknown: treat as text, the client shows it raw
+  const ct = contentType.split(";")[0].trim().toLowerCase();
+  return ct.startsWith("text/") || ct === "application/json" || ct.endsWith("+json") || ct === "application/xml" || ct.endsWith("+xml")
+    || ct === "application/javascript" || ct === "application/x-www-form-urlencoded" || ct === "application/graphql" || ct === "application/ld+json"
+    || ct === "application/problem+json" || ct === "application/x-ndjson" || ct === "application/yaml" || ct === "application/x-yaml";
 }
 
 // ---------------------------------------------------------------- rate limiting

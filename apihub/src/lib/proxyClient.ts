@@ -1,6 +1,6 @@
 // Sends a request either straight from the browser ("direct", CORS applies) or through the
 // APIHub secure-proxy edge function ("proxy"). Always validates the target first.
-import { validateTargetUrl, isAllowedMethod, sanitizeRequestHeaders } from "./urlSafety.ts";
+import { validateTargetUrl, isAllowedMethod, sanitizeRequestHeaders, isTextContentType, byteLength } from "./urlSafety.ts";
 import type { CheckFailure } from "./verification.ts";
 
 export type Mode = "direct" | "proxy";
@@ -12,6 +12,10 @@ export interface SendResult {
   ok: boolean;
   status?: number; statusText?: string; headers: Record<string, string>; body: string;
   elapsedMs: number; truncated: boolean; finalUrl?: string; dropped?: string[];
+  /** Response size in bytes, when known. */
+  bytes?: number;
+  /** True when the body was not text and was therefore not returned. */
+  binary?: boolean; contentType?: string | null;
   failure?: CheckFailure; error?: string;
 }
 
@@ -43,16 +47,25 @@ async function direct(method: string, url: string, headers: Record<string, strin
       if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) (init.headers as Record<string, string>)["Content-Type"] = "application/json";
     }
     const res = await fetchImpl(url, init);
+    const contentType = res.headers.get("content-type");
+    const headersOut = Object.fromEntries(res.headers.entries());
+    if (!isTextContentType(contentType)) {
+      // Binary payloads are measured but not decoded: the Playground shows text only.
+      const bytes = (await res.arrayBuffer()).byteLength;
+      return { ok: true, status: res.status, statusText: res.statusText, headers: headersOut, body: "", truncated: false, bytes, binary: true, contentType,
+        elapsedMs: Math.round(performance.now() - started), finalUrl: res.url || url };
+    }
     const text = await res.text();
     const truncated = text.length > MAX_DIRECT_BODY_CHARS;
     return {
-      ok: true, status: res.status, statusText: res.statusText, headers: Object.fromEntries(res.headers.entries()),
-      body: truncated ? text.slice(0, MAX_DIRECT_BODY_CHARS) : text, truncated, elapsedMs: Math.round(performance.now() - started), finalUrl: res.url || url,
+      ok: true, status: res.status, statusText: res.statusText, headers: headersOut, contentType,
+      body: truncated ? text.slice(0, MAX_DIRECT_BODY_CHARS) : text, truncated, bytes: byteLength(text), elapsedMs: Math.round(performance.now() - started), finalUrl: res.url || url,
     };
   } catch (e) {
     const elapsed = Math.round(performance.now() - started);
     if (e instanceof Error && e.name === "AbortError") return fail("timeout", "Request timed out after 15 seconds.", elapsed);
-    return fail("browser-blocked", "The browser could not complete the request. This is usually a CORS restriction or a network error – try the APIHub proxy mode.", elapsed);
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return fail("network", "Your device appears to be offline.", elapsed);
+    return fail("browser-blocked", "The browser could not complete the request. This is usually a CORS restriction (the server does not allow requests from this site) or a network error. It does not prove the API is down – try the APIHub proxy mode.", elapsed);
   } finally { clearTimeout(timer); }
 }
 
@@ -76,6 +89,7 @@ async function viaProxy(method: string, url: string, headers: Record<string, str
     return {
       ok: true, status: data.status, statusText: String(data.statusText ?? ""), headers: data.headers ?? {}, body: String(data.body ?? ""),
       elapsedMs: typeof data.elapsedMs === "number" ? data.elapsedMs : elapsed, truncated: Boolean(data.truncated), finalUrl: data.finalUrl, dropped: data.droppedRequestHeaders,
+      bytes: typeof data.bytes === "number" ? data.bytes : undefined, binary: data.binary === true, contentType: typeof data.contentType === "string" ? data.contentType : null,
     };
   } catch {
     return fail("proxy", "Could not reach the APIHub proxy.", Math.round(performance.now() - started));

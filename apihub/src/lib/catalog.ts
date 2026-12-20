@@ -9,14 +9,19 @@ export const SORT_OPTIONS = [
 export type SortKey = (typeof SORT_OPTIONS)[number]["value"];
 
 export interface Filters {
-  q: string; category: string; pricing: string; auth: string; https: string; cors: string; sort: SortKey; page: number;
+  q: string; category: string; pricing: string; auth: string; https: string; cors: string;
+  /** "Any" | "Verified" | "Not verified" – the catalog's own review status, not a live check. */
+  verification: string;
+  /** "Any" | "Yes" – only APIs with a recorded example endpoint. */
+  example: string;
+  sort: SortKey; page: number;
 }
 
 export const ALL_CATEGORIES = "All categories";
 export const PAGE_SIZE = 24;
 
 export const DEFAULT_FILTERS: Filters = {
-  q: "", category: ALL_CATEGORIES, pricing: "All pricing", auth: "All auth", https: "Any", cors: "Any", sort: "featured", page: 1,
+  q: "", category: ALL_CATEGORIES, pricing: "All pricing", auth: "All auth", https: "Any", cors: "Any", verification: "Any", example: "Any", sort: "featured", page: 1,
 };
 
 const isSort = (v: string | null): v is SortKey => SORT_OPTIONS.some((o) => o.value === v);
@@ -32,6 +37,8 @@ export function parseFilters(params: URLSearchParams): Filters {
     auth: params.get("auth") || DEFAULT_FILTERS.auth,
     https: params.get("https") || DEFAULT_FILTERS.https,
     cors: params.get("cors") || DEFAULT_FILTERS.cors,
+    verification: params.get("verification") || DEFAULT_FILTERS.verification,
+    example: params.get("example") || DEFAULT_FILTERS.example,
     sort: isSort(sort) ? sort : DEFAULT_FILTERS.sort,
     page: Number.isFinite(page) && page > 0 ? page : 1,
   };
@@ -46,11 +53,27 @@ export function filtersToParams(f: Filters): URLSearchParams {
   return p;
 }
 
-const haystack = (a: ApiRecord) => `${a.name} ${a.description} ${a.category} ${a.provider} ${a.id}`.toLowerCase();
+/** Lower-case and strip diacritics so "café" matches "cafe". */
+export const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-/** Every whitespace-separated token must appear somewhere in the record. */
+const hostOf = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+// Searchable text is computed once per record: filtering a large catalog on every keystroke stays cheap.
+const haystacks = new WeakMap<ApiRecord, string>();
+const haystack = (a: ApiRecord) => {
+  let h = haystacks.get(a);
+  if (h === undefined) {
+    h = fold([a.name, a.description, a.category, a.provider, a.id, a.auth, a.pricing, a.responseFormat, (a.methods ?? []).join(" "), hostOf(a.baseUrl)].filter(Boolean).join(" "));
+    haystacks.set(a, h);
+  }
+  return h;
+};
+
+const tokensOf = (q: string) => fold(q).split(/\s+/).filter(Boolean);
+
+/** Every whitespace-separated token must appear somewhere in the record (name, description, category, provider, auth, pricing, formats, methods, host). */
 export function matchesQuery(a: ApiRecord, q: string): boolean {
-  const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const tokens = tokensOf(q);
   if (!tokens.length) return true;
   const h = haystack(a);
   return tokens.every((t) => h.includes(t));
@@ -58,15 +81,17 @@ export function matchesQuery(a: ApiRecord, q: string): boolean {
 
 /** Higher = better. Used to order search suggestions and relevance. */
 export function relevance(a: ApiRecord, q: string): number {
-  const query = q.trim().toLowerCase();
+  const query = fold(q.trim());
   if (!query) return 0;
-  const name = a.name.toLowerCase();
+  const name = fold(a.name);
   if (name === query) return 100;
   if (name.startsWith(query)) return 80;
   if (name.includes(query)) return 60;
-  if (a.provider.toLowerCase().includes(query)) return 40;
-  if (a.category.toLowerCase().includes(query)) return 30;
-  return matchesQuery(a, q) ? 10 : 0;
+  if (fold(a.provider).includes(query)) return 40;
+  if (fold(a.category).includes(query)) return 30;
+  if (!matchesQuery(a, q)) return 0;
+  // Multi-word queries: reward records whose NAME contains more of the words.
+  return 10 + tokensOf(q).filter((t) => name.includes(t)).length * 5;
 }
 
 export function applyFilters(apis: ApiRecord[], f: Filters): ApiRecord[] {
@@ -76,7 +101,9 @@ export function applyFilters(apis: ApiRecord[], f: Filters): ApiRecord[] {
     (f.pricing === DEFAULT_FILTERS.pricing || a.pricing === f.pricing) &&
     (f.auth === DEFAULT_FILTERS.auth || a.auth === f.auth) &&
     (f.https === "Any" || (f.https === "Yes" ? a.https : !a.https)) &&
-    (f.cors === "Any" || a.cors === f.cors));
+    (f.cors === "Any" || a.cors === f.cors) &&
+    (f.verification === "Any" || (f.verification === "Verified" ? a.verification === "Verified" : a.verification !== "Verified")) &&
+    (f.example === "Any" || !!a.exampleEndpoint));
 }
 
 /**
